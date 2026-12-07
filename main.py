@@ -46,9 +46,9 @@ def get_stream_url(query: str) -> tuple[str, str]:
     yt_error = ""
 
     client_groups = [
-        ["tv_embedded", "web_safari"],
-        ["ios", "mweb"],
-        ["web", "android"],
+        ["android", "mweb"],
+        ["mweb"],
+        ["web"],
     ]
 
     for clients in client_groups:
