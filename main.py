@@ -1,0 +1,76 @@
+import asyncio
+import config
+from pyrogram import Client, filters
+from pytgcalls import PyTgCalls
+from pytgcalls.types import MediaStream
+import yt_dlp
+
+app = Client(
+    name="vc_bot",
+    api_id=config.API_ID,
+    api_hash=config.API_HASH,
+    bot_token=config.BOT_TOKEN,
+    in_memory=True,
+)
+
+assistant = Client(
+    name="vc_assistant",
+    api_id=config.API_ID,
+    api_hash=config.API_HASH,
+    session_string=config.STRING_SESSION,
+    in_memory=True,
+)
+
+call_py = PyTgCalls(assistant)
+
+YDL_OPTS = {
+    "format": "bestaudio/best",
+    "quiet": True,
+    "noplaylist": True,
+    "default_search": "ytsearch",
+}
+
+def get_stream_url(query: str) -> tuple[str, str]:
+    with yt_dlp.YoutubeDL(YDL_OPTS) as ydl:
+        info = ydl.extract_info(query, download=False)
+        if "entries" in info and info["entries"]:
+            info = info["entries"][0]
+        title = info.get("title", "Unknown Track")
+        url = info.get("url")
+        return title, url
+
+@app.on_message(filters.command("play") & filters.group)
+async def play_cmd(_, message):
+    if len(message.command) < 2:
+        await message.reply_text("သီချင်းနာမည် ထည့်ရေးပါ — ဥပမာ `/play shape of you`")
+        return
+    query = " ".join(message.command[1:])
+    status_msg = await message.reply_text("🔎 သီချင်းရှာနေတယ်တောသားရေ...")
+    try:
+        loop = asyncio.get_running_loop()
+        title, stream_url = await loop.run_in_executor(None, get_stream_url, query)
+        if not stream_url:
+            await status_msg.edit_text("❌ Stream link မရရှိပါ။")
+            return
+        await call_py.play(message.chat.id, MediaStream(stream_url))
+        await status_msg.edit_text(f"🎶 VC ထဲ ဖွင့်နေပါပြီ — **{title}**")
+    except Exception as e:
+        await status_msg.edit_text(f"❌ ဖွင့်မရပါ: `{e}`")
+
+@app.on_message(filters.command("stop") & filters.group)
+async def stop_cmd(_, message):
+    try:
+        await call_py.leave_call(message.chat.id)
+        await message.reply_text("⏹ VC ထဲက ထွက်လိုက်ပါပြီ။")
+    except Exception as e:
+        await message.reply_text(f"❌ ရပ်မရပါ: `{e}`")
+
+async def main():
+    await app.start()
+    await assistant.start()
+    await call_py.start()
+    print("VC Music Bot is running...")
+    await asyncio.Event().wait()
+
+if __name__ == "__main__":
+    asyncio.run(main())
