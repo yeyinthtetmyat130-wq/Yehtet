@@ -45,26 +45,31 @@ def get_stream_url(query: str) -> tuple[str, str]:
     yt_target = query if query.startswith(("http://", "https://")) else f"ytsearch1:{query}"
     yt_error = ""
 
-    if cookie_path:
-        for clients in [["web", "mweb"], ["mweb"], ["web"], ["android"]]:
-            try:
-                title, url = _extract(yt_target, cookie_path, clients=clients)
-                if url:
-                    return title, url
-            except Exception as e:
-                yt_error = str(e).splitlines()[-1] if str(e) else repr(e)
-                continue
+    client_groups = [
+        ["tv_embedded", "web_safari"],
+        ["ios", "mweb"],
+        ["web", "android"],
+    ]
+
+    for clients in client_groups:
+        try:
+            title, url = _extract(yt_target, cookie_path, clients=clients)
+            if url:
+                return title, url
+        except Exception as e:
+            yt_error = str(e).splitlines()[-1] if str(e) else repr(e)
+            continue
 
     if not query.startswith(("http://", "https://")):
         try:
             title, url = _extract(f"scsearch1:{query}", None, clients=None)
             if url:
-                note = f" [SoundCloud | YT: {yt_error[:80]}]" if yt_error else " [SoundCloud]"
+                note = f" [SoundCloud | YT: {yt_error[:70]}]" if yt_error else " [SoundCloud]"
                 return f"{title}{note}", url
         except Exception:
             pass
 
-    return _extract(yt_target, cookie_path, clients=["mweb", "web_embedded"])
+    raise RuntimeError(yt_error or "Failed to extract stream")
 
 async def send_msg(session: ClientSession, base_url: str, chat_id: int, text: str, reply_to: int | None = None):
     payload = {"chat_id": chat_id, "text": text}
