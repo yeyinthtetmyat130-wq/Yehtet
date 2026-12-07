@@ -47,6 +47,14 @@ def get_stream_url(query: str) -> tuple[str, str]:
         url = info.get("url")
         return title, url
 
+@app.on_message(filters.command("start"))
+async def start_cmd(_, message):
+    await message.reply_text(
+        "👋 မင်္ဂလာပါ! ကျွန်တော်က VC Music Bot ပါ။\n"
+        "Group ထဲမှာ VC စတင်ပြီး `/play <သီချင်းနာမည်>` လို့ ရိုက်ထည့်ပြီး သီချင်းဖွင့်နိုင်ပါတယ်။\n"
+        "ရပ်ချင်ရင် `/stop` လို့ ရိုက်ပါ။"
+    )
+
 @app.on_message(filters.command("play") & filters.group)
 async def play_cmd(_, message):
     if len(message.command) < 2:
