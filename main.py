@@ -1,12 +1,6 @@
 import asyncio
 import os
 from aiohttp import web, ClientSession
-
-try:
-    asyncio.get_running_loop()
-except RuntimeError:
-    asyncio.set_event_loop(asyncio.new_event_loop())
-
 import config
 from pyrogram import Client
 from pytgcalls import PyTgCalls
@@ -15,6 +9,9 @@ import yt_dlp
 
 COOKIE_FILE = "/tmp/yt_cookies.txt"
 
+assistant: Client | None = None
+call_py: PyTgCalls | None = None
+
 def prepare_cookie_file() -> str | None:
     raw_cookies = os.environ.get("YT_COOKIES", "").strip()
     if not raw_cookies:
@@ -22,16 +19,6 @@ def prepare_cookie_file() -> str | None:
     with open(COOKIE_FILE, "w", encoding="utf-8") as f:
         f.write(raw_cookies + "\n")
     return COOKIE_FILE
-
-assistant = Client(
-    name="vc_assistant",
-    api_id=config.API_ID,
-    api_hash=config.API_HASH,
-    session_string=config.STRING_SESSION,
-    in_memory=True,
-)
-
-call_py = PyTgCalls(assistant)
 
 def _extract(target: str, cookie_path: str | None, clients: list[str] | None = None) -> tuple[str, str]:
     ydl_opts = {
@@ -89,6 +76,7 @@ async def edit_msg(session: ClientSession, base_url: str, chat_id: int, message_
         return await r.json()
 
 async def handle_message(session: ClientSession, base_url: str, msg: dict):
+    global call_py
     chat = msg.get("chat", {})
     chat_id = chat.get("id")
     chat_type = chat.get("type", "")
@@ -131,6 +119,8 @@ async def handle_message(session: ClientSession, base_url: str, msg: dict):
                 if sent_id:
                     await edit_msg(session, base_url, chat_id, sent_id, "❌ Stream link မရရှိပါ။")
                 return
+            if call_py is None:
+                raise RuntimeError("PyTgCalls is not initialized")
             await call_py.play(chat_id, MediaStream(stream_url))
             if sent_id:
                 await edit_msg(session, base_url, chat_id, sent_id, f"🎶 VC ထဲ ဖွင့်နေပါပြီ — **{title}**")
@@ -144,6 +134,8 @@ async def handle_message(session: ClientSession, base_url: str, msg: dict):
         if chat_type not in ("group", "supergroup"):
             return
         try:
+            if call_py is None:
+                raise RuntimeError("PyTgCalls is not initialized")
             await call_py.leave_call(chat_id)
             await send_msg(session, base_url, chat_id, "⏹ VC ထဲက ထွက်လိုက်ပါပြီ။", reply_to=msg_id)
         except Exception as e:
@@ -181,7 +173,18 @@ async def start_web_server():
     print(f"Web server started on port {port}", flush=True)
 
 async def main():
+    global assistant, call_py
     await start_web_server()
+
+    assistant = Client(
+        name="vc_assistant",
+        api_id=config.API_ID,
+        api_hash=config.API_HASH,
+        session_string=config.STRING_SESSION,
+        in_memory=True,
+    )
+    call_py = PyTgCalls(assistant)
+
     print("Starting assistant client...", flush=True)
     await assistant.start()
     print("Assistant client started!", flush=True)
