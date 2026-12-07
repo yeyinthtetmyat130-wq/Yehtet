@@ -47,13 +47,14 @@ def get_stream_url(query: str) -> tuple[str, str]:
         url = info.get("url")
         return title, url
 
-@app.on_message(filters.command("start"))
-async def start_cmd(_, message):
-    print(f"Received /start from {message.from_user.id if message.from_user else 'unknown'}", flush=True)
-    await message.reply_text(
-        "👋 မင်္ဂလာပါ! VC Music Bot အလုပ်လုပ်နေပါပြီ။\n"
-        "Group ထဲမှာ VC စတင်ပြီး `/play <သီချင်းနာမည်>` လို့ ရိုက်ထည့်ပြီး သီချင်းဖွင့်နိုင်ပါတယ်။"
+@app.on_message(filters.incoming)
+async def any_msg(_, message):
+    print(
+        f"ANY MSG: chat={message.chat.id} user={message.from_user.id if message.from_user else None} text={message.text!r}",
+        flush=True,
     )
+    if message.text and message.text.startswith("/start"):
+        await message.reply_text("👋 မင်္ဂလာပါ! Bot အလုပ်လုပ်နေပါပြီ။")
 
 @app.on_message(filters.command("play") & filters.group)
 async def play_cmd(_, message):
