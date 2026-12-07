@@ -1,5 +1,5 @@
-pyrofork
+pyrofork==2.2.1
 tgcrypto
-py-tgcalls
+py-tgcalls==3.0.1
 ntgcalls
 yt-dlp
