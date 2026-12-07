@@ -57,21 +57,21 @@ def get_stream_url(query: str) -> tuple[str, str]:
         try:
             title, url = _extract(f"scsearch1:{query}", None, clients=None)
             if url:
-                return f"{title} (SoundCloud)", url
+                return f"{title} [SoundCloud]", url
         except Exception:
             pass
 
     return _extract(yt_target, cookie_path, clients=["mweb", "web_embedded"])
 
 async def send_msg(session: ClientSession, base_url: str, chat_id: int, text: str, reply_to: int | None = None):
-    payload = {"chat_id": chat_id, "text": text, "parse_mode": "Markdown"}
+    payload = {"chat_id": chat_id, "text": text}
     if reply_to:
         payload["reply_to_message_id"] = reply_to
     async with session.post(f"{base_url}/sendMessage", json=payload) as r:
         return await r.json()
 
 async def edit_msg(session: ClientSession, base_url: str, chat_id: int, message_id: int, text: str):
-    payload = {"chat_id": chat_id, "message_id": message_id, "text": text, "parse_mode": "Markdown"}
+    payload = {"chat_id": chat_id, "message_id": message_id, "text": text}
     async with session.post(f"{base_url}/editMessageText", json=payload) as r:
         return await r.json()
 
@@ -95,19 +95,19 @@ async def handle_message(session: ClientSession, base_url: str, msg: dict):
             base_url,
             chat_id,
             "👋 မင်္ဂလာပါ! VC Music Bot အလုပ်လုပ်နေပါပြီ။\n"
-            "Group ထဲမှာ VC စတင်ပြီး `/play <သီချင်းနာမည်>` ရိုက်ထည့်နိုင်ပါတယ်။\n"
-            "ရပ်ချင်ရင် `/stop` လို့ ရိုက်ပါ။",
+            "Group ထဲမှာ VC စတင်ပြီး /play <သီချင်းနာမည်> ရိုက်ထည့်နိုင်ပါတယ်။\n"
+            "ရပ်ချင်ရင် /stop လို့ ရိုက်ပါ။",
             reply_to=msg_id,
         )
         return
 
     if cmd == "/play":
         if chat_type not in ("group", "supergroup"):
-            await send_msg(session, base_url, chat_id, "⚠️ `/play` command ကို Group ထဲမှာသာ သုံးပါ။", reply_to=msg_id)
+            await send_msg(session, base_url, chat_id, "⚠️ /play command ကို Group ထဲမှာသာ သုံးပါ။", reply_to=msg_id)
             return
         parts = text.split(maxsplit=1)
         if len(parts) < 2 or not parts[1].strip():
-            await send_msg(session, base_url, chat_id, "သီချင်းနာမည် ထည့်ရေးပါ — ဥပမာ `/play shape of you`", reply_to=msg_id)
+            await send_msg(session, base_url, chat_id, "သီချင်းနာမည် ထည့်ရေးပါ — ဥပမာ /play shape of you", reply_to=msg_id)
             return
         query = parts[1].strip()
         sent = await send_msg(session, base_url, chat_id, "🔎 သီချင်းရှာနေပါတယ်...", reply_to=msg_id)
@@ -123,11 +123,11 @@ async def handle_message(session: ClientSession, base_url: str, msg: dict):
                 raise RuntimeError("PyTgCalls is not initialized")
             await call_py.play(chat_id, MediaStream(stream_url))
             if sent_id:
-                await edit_msg(session, base_url, chat_id, sent_id, f"🎶 VC ထဲ ဖွင့်နေပါပြီ — **{title}**")
+                await edit_msg(session, base_url, chat_id, sent_id, f"🎶 VC ထဲ ဖွင့်နေပါပြီ — {title}")
         except Exception as e:
             print(f"Play error: {e}", flush=True)
             if sent_id:
-                await edit_msg(session, base_url, chat_id, sent_id, f"❌ ဖွင့်မရပါ: `{e}`")
+                await edit_msg(session, base_url, chat_id, sent_id, f"❌ ဖွင့်မရပါ: {e}")
         return
 
     if cmd == "/stop":
@@ -139,7 +139,7 @@ async def handle_message(session: ClientSession, base_url: str, msg: dict):
             await call_py.leave_call(chat_id)
             await send_msg(session, base_url, chat_id, "⏹ VC ထဲက ထွက်လိုက်ပါပြီ။", reply_to=msg_id)
         except Exception as e:
-            await send_msg(session, base_url, chat_id, f"❌ ရပ်မရပါ: `{e}`", reply_to=msg_id)
+            await send_msg(session, base_url, chat_id, f"❌ ရပ်မရပါ: {e}", reply_to=msg_id)
 
 async def poll_telegram():
     base_url = f"https://api.telegram.org/bot{config.BOT_TOKEN}"
