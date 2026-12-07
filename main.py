@@ -1,6 +1,7 @@
 import asyncio
 import os
-from urllib.parse import quote
+import re
+from urllib.parse import urlparse, parse_qs
 from aiohttp import web, ClientSession
 import config
 from pyrogram import Client
@@ -21,6 +22,55 @@ def prepare_cookie_file() -> str | None:
     with open(COOKIE_FILE, "w", encoding="utf-8") as f:
         f.write(raw_cookies + "\n")
     return COOKIE_FILE
+
+
+def _extract_video_id(text: str) -> str | None:
+    text = text.strip()
+    if re.fullmatch(r"[A-Za-z0-9_-]{11}", text):
+        return text
+    if text.startswith(("http://", "https://")):
+        parsed = urlparse(text)
+        host = (parsed.hostname or "").lower()
+        if "youtu.be" in host:
+            vid = parsed.path.lstrip("/").split("/")[0]
+            if re.fullmatch(r"[A-Za-z0-9_-]{11}", vid):
+                return vid
+        if "youtube.com" in host or "music.youtube.com" in host:
+            qs = parse_qs(parsed.query)
+            if "v" in qs and qs["v"]:
+                vid = qs["v"][0]
+                if re.fullmatch(r"[A-Za-z0-9_-]{11}", vid):
+                    return vid
+            parts = [p for p in parsed.path.split("/") if p]
+            for prefix in ("shorts", "embed", "live", "v"):
+                if prefix in parts:
+                    idx = parts.index(prefix)
+                    if idx + 1 < len(parts) and re.fullmatch(r"[A-Za-z0-9_-]{11}", parts[idx + 1]):
+                        return parts[idx + 1]
+    return None
+
+
+def _search_video_id_sync(query: str, cookie_path: str | None) -> tuple[str | None, str, str]:
+    ydl_opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "extract_flat": True,
+        "skip_download": True,
+    }
+    if cookie_path:
+        ydl_opts["cookiefile"] = cookie_path
+
+    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+        info = ydl.extract_info(f"ytsearch1:{query}", download=False)
+        entries = info.get("entries") if isinstance(info, dict) else None
+        if entries:
+            first = entries[0] or {}
+            vid = first.get("id")
+            title = first.get("title") or query
+            thumbs = first.get("thumbnails") or []
+            thumb = first.get("thumbnail") or (thumbs[-1].get("url") if thumbs else "") or ""
+            return vid, title, thumb
+    return None, query, ""
 
 
 def _extract_yt_direct(target: str, cookie_path: str | None) -> tuple[str, str, str]:
@@ -46,32 +96,42 @@ def _extract_yt_direct(target: str, cookie_path: str | None) -> tuple[str, str, 
 
 
 async def _fetch_from_stream_api(query: str) -> tuple[str, str, str]:
-    api_url = os.environ.get("YT_API_URL", "").strip()
+    api_url = os.environ.get("YT_API_URL", "").strip().rstrip("/")
     api_key = os.environ.get("YT_API_KEY", "").strip()
     if not api_url:
         raise RuntimeError("YT_API_URL environment variable မထည့်ရသေးပါ")
 
-    sep = "&" if "?" in api_url else "?"
-    req_url = f"{api_url}{sep}q={quote(query)}"
-    if api_key:
-        req_url += f"&key={quote(api_key)}"
+    cookie_path = prepare_cookie_file()
+    loop = asyncio.get_running_loop()
 
-    headers = {"x-api-key": api_key} if api_key else {}
+    vid = _extract_video_id(query)
+    fallback_title = query
+    fallback_thumb = ""
+    if not vid:
+        vid, fallback_title, fallback_thumb = await loop.run_in_executor(
+            None, _search_video_id_sync, query, cookie_path
+        )
+    if not vid:
+        raise RuntimeError("YouTube video ID ရှာမတွေ့ပါ")
+
+    req_url = f"{api_url}/v1/video/{vid}"
+    headers = {"x-secret": api_key} if api_key else {}
+
     async with ClientSession() as session:
-        async with session.get(req_url, headers=headers, timeout=30) as resp:
+        async with session.get(req_url, headers=headers, timeout=45) as resp:
             if resp.status != 200:
                 body = await resp.text()
                 raise RuntimeError(f"API HTTP {resp.status}: {body[:120]}")
             data = await resp.json()
 
-    # Common API response field names
     stream_url = (
-        data.get("stream_url")
+        data.get("audio_url")
+        or data.get("stream_url")
         or data.get("url")
-        or data.get("audio_url")
-        or (data.get("result") or {}).get("stream_url")
+        or data.get("video_url")
+        or (data.get("result") or {}).get("audio_url")
         or (data.get("result") or {}).get("url")
-        or (data.get("data") or {}).get("stream_url")
+        or (data.get("data") or {}).get("audio_url")
         or (data.get("data") or {}).get("url")
         or ""
     )
@@ -79,26 +139,24 @@ async def _fetch_from_stream_api(query: str) -> tuple[str, str, str]:
         data.get("title")
         or (data.get("result") or {}).get("title")
         or (data.get("data") or {}).get("title")
-        or query
+        or fallback_title
     )
     thumb = (
         data.get("thumbnail")
         or data.get("thumb")
         or (data.get("result") or {}).get("thumbnail")
-        or (data.get("data") or {}).get("thumbnail")
-        or ""
+        or fallback_thumb
+        or f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"
     )
     if not stream_url:
-        raise RuntimeError("API response ထဲမှာ stream URL မပါဝင်ပါ")
+        raise RuntimeError("API response ထဲမှာ audio_url / stream URL မပါဝင်ပါ")
     return title, stream_url, thumb
 
 
 async def get_stream_info(query: str) -> tuple[str, str, str]:
-    # 1) Try external YouTube Stream API first if configured
     if os.environ.get("YT_API_URL", "").strip():
         return await _fetch_from_stream_api(query)
 
-    # 2) Fallback to direct yt-dlp if no external API is set
     cookie_path = prepare_cookie_file()
     yt_target = query if query.startswith(("http://", "https://")) else f"ytsearch1:{query}"
     loop = asyncio.get_running_loop()
