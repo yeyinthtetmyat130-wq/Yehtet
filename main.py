@@ -1,4 +1,10 @@
 import asyncio
+
+try:
+    asyncio.get_running_loop()
+except RuntimeError:
+    asyncio.set_event_loop(asyncio.new_event_loop())
+
 import config
 from pyrogram import Client, filters
 from pytgcalls import PyTgCalls
@@ -45,7 +51,7 @@ async def play_cmd(_, message):
         await message.reply_text("သီချင်းနာမည် ထည့်ရေးပါ — ဥပမာ `/play shape of you`")
         return
     query = " ".join(message.command[1:])
-    status_msg = await message.reply_text("🔎 သီချင်းရှာနေတယ်တောသားရေ...")
+    status_msg = await message.reply_text("🔎 သီချင်းရှာနေပါတယ်...")
     try:
         loop = asyncio.get_running_loop()
         title, stream_url = await loop.run_in_executor(None, get_stream_url, query)
