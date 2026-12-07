@@ -1,5 +1,7 @@
 import asyncio
 import os
+import re
+from urllib.parse import urlparse, parse_qs
 from aiohttp import web, ClientSession
 import config
 from pyrogram import Client
@@ -8,6 +10,18 @@ from pytgcalls.types import MediaStream
 import yt_dlp
 
 COOKIE_FILE = "/tmp/yt_cookies.txt"
+
+PIPED_INSTANCES = [
+    "https://pipedapi.kavin.rocks",
+    "https://pipedapi.adminforge.de",
+    "https://api.piped.private.coffee",
+]
+
+INVIDIOUS_INSTANCES = [
+    "https://inv.nadeko.net",
+    "https://yewtu.be",
+    "https://invidious.nerdvpn.de",
+]
 
 assistant: Client | None = None
 call_py: PyTgCalls | None = None
@@ -22,37 +36,161 @@ def prepare_cookie_file() -> str | None:
     return COOKIE_FILE
 
 
-def _extract_yt_direct(target: str, cookie_path: str | None) -> tuple[str, str, str]:
+def _extract_video_id(text: str) -> str | None:
+    text = text.strip()
+    if re.fullmatch(r"[A-Za-z0-9_-]{11}", text):
+        return text
+    if text.startswith(("http://", "https://")):
+        parsed = urlparse(text)
+        host = (parsed.hostname or "").lower()
+        if "youtu.be" in host:
+            vid = parsed.path.lstrip("/").split("/")[0]
+            if re.fullmatch(r"[A-Za-z0-9_-]{11}", vid):
+                return vid
+        if "youtube.com" in host or "music.youtube.com" in host:
+            qs = parse_qs(parsed.query)
+            if "v" in qs and qs["v"]:
+                vid = qs["v"][0]
+                if re.fullmatch(r"[A-Za-z0-9_-]{11}", vid):
+                    return vid
+            parts = [p for p in parsed.path.split("/") if p]
+            for prefix in ("shorts", "embed", "live", "v"):
+                if prefix in parts:
+                    idx = parts.index(prefix)
+                    if idx + 1 < len(parts) and re.fullmatch(r"[A-Za-z0-9_-]{11}", parts[idx + 1]):
+                        return parts[idx + 1]
+    return None
+
+
+def _search_yt_sync(query: str, cookie_path: str | None) -> tuple[str | None, str, str]:
     ydl_opts = {
-        "format": "bestaudio/best",
         "quiet": True,
         "no_warnings": True,
-        "noplaylist": True,
+        "extract_flat": True,
+        "skip_download": True,
+        "nocheckcertificate": True,
     }
     if cookie_path:
         ydl_opts["cookiefile"] = cookie_path
 
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        info = ydl.extract_info(target, download=False)
-        if isinstance(info, dict) and "entries" in info and info["entries"]:
-            info = info["entries"][0]
-        if not isinstance(info, dict):
-            raise RuntimeError("YouTube info မရရှိပါ")
-        title = info.get("title") or "Unknown Track"
-        url = info.get("url") or ""
-        thumb = info.get("thumbnail") or ""
-        if not url and "requested_formats" in info and info["requested_formats"]:
-            url = info["requested_formats"][0].get("url") or ""
-        if not url:
-            raise RuntimeError("Audio stream URL မရရှိပါ")
-        return title, url, thumb
+        info = ydl.extract_info(f"ytsearch1:{query}", download=False)
+        entries = info.get("entries") if isinstance(info, dict) else None
+        if entries:
+            first = entries[0] or {}
+            vid = first.get("id")
+            title = first.get("title") or query
+            thumbs = first.get("thumbnails") or []
+            thumb = first.get("thumbnail") or (thumbs[-1].get("url") if thumbs else "") or ""
+            return vid, title, thumb
+    return None, query, ""
+
+
+def _extract_yt_direct(target: str, cookie_path: str | None) -> tuple[str, str, str]:
+    clients_to_try = [
+        ["android_vr", "web"],
+        ["android", "web"],
+        ["ios", "web"],
+        ["tv_embedded", "web"],
+        None,
+    ]
+    last_err = None
+
+    for clients in clients_to_try:
+        ydl_opts = {
+            "format": "bestaudio/best",
+            "quiet": True,
+            "no_warnings": True,
+            "noplaylist": True,
+            "nocheckcertificate": True,
+        }
+        if cookie_path:
+            ydl_opts["cookiefile"] = cookie_path
+        if clients:
+            ydl_opts["extractor_args"] = {"youtube": {"player_client": clients}}
+
+        try:
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                info = ydl.extract_info(target, download=False)
+                if isinstance(info, dict) and "entries" in info and info["entries"]:
+                    info = info["entries"][0]
+                if not isinstance(info, dict):
+                    raise RuntimeError("YouTube info မရရှိပါ")
+                title = info.get("title") or "Unknown Track"
+                url = info.get("url") or ""
+                thumb = info.get("thumbnail") or ""
+                if not url and "requested_formats" in info and info["requested_formats"]:
+                    url = info["requested_formats"][0].get("url") or ""
+                if not url:
+                    raise RuntimeError("Audio stream URL မရရှိပါ")
+                return title, url, thumb
+        except Exception as e:
+            last_err = e
+
+    raise last_err if last_err else RuntimeError("YouTube stream ရယူမရပါ")
+
+
+async def _fetch_from_mirrors(vid: str, fallback_title: str, fallback_thumb: str) -> tuple[str, str, str] | None:
+    async with ClientSession() as session:
+        for base in PIPED_INSTANCES:
+            try:
+                async with session.get(f"{base}/streams/{vid}", timeout=12) as resp:
+                    if resp.status != 200:
+                        continue
+                    data = await resp.json()
+                    title = data.get("title") or fallback_title
+                    thumb = data.get("thumbnailUrl") or fallback_thumb or f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"
+                    audio_streams = data.get("audioStreams") or []
+                    audio_streams = [s for s in audio_streams if s.get("url")]
+                    if audio_streams:
+                        audio_streams.sort(key=lambda s: s.get("bitrate") or 0, reverse=True)
+                        return title, audio_streams[0]["url"], thumb
+            except Exception:
+                continue
+
+        for base in INVIDIOUS_INSTANCES:
+            try:
+                async with session.get(f"{base}/api/v1/videos/{vid}", timeout=12) as resp:
+                    if resp.status != 200:
+                        continue
+                    data = await resp.json()
+                    title = data.get("title") or fallback_title
+                    thumb = fallback_thumb or f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"
+                    formats = data.get("adaptiveFormats") or []
+                    audio_fmts = [
+                        f for f in formats
+                        if str(f.get("type") or "").startswith("audio/") and f.get("url")
+                    ]
+                    if audio_fmts:
+                        audio_fmts.sort(key=lambda f: f.get("bitrate") or 0, reverse=True)
+                        return title, audio_fmts[0]["url"], thumb
+            except Exception:
+                continue
+
+    return None
 
 
 async def get_stream_info(query: str) -> tuple[str, str, str]:
     cookie_path = prepare_cookie_file()
     yt_target = query if query.startswith(("http://", "https://")) else f"ytsearch1:{query}"
     loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(None, _extract_yt_direct, yt_target, cookie_path)
+
+    try:
+        return await loop.run_in_executor(None, _extract_yt_direct, yt_target, cookie_path)
+    except Exception as yt_err:
+        vid = _extract_video_id(query)
+        title = query
+        thumb = ""
+        if not vid:
+            try:
+                vid, title, thumb = await loop.run_in_executor(None, _search_yt_sync, query, cookie_path)
+            except Exception:
+                vid = None
+        if vid:
+            mirror_res = await _fetch_from_mirrors(vid, title, thumb)
+            if mirror_res:
+                return mirror_res
+        raise yt_err
 
 
 async def send_msg(session: ClientSession, base_url: str, chat_id: int, text: str, reply_to: int | None = None):
