@@ -13,6 +13,16 @@ from pytgcalls import PyTgCalls
 from pytgcalls.types import MediaStream
 import yt_dlp
 
+COOKIE_FILE = "/tmp/yt_cookies.txt"
+
+def prepare_cookie_file() -> str | None:
+    raw_cookies = os.environ.get("YT_COOKIES", "").strip()
+    if not raw_cookies:
+        return None
+    with open(COOKIE_FILE, "w", encoding="utf-8") as f:
+        f.write(raw_cookies + "\n")
+    return COOKIE_FILE
+
 assistant = Client(
     name="vc_assistant",
     api_id=config.API_ID,
@@ -23,21 +33,49 @@ assistant = Client(
 
 call_py = PyTgCalls(assistant)
 
-YDL_OPTS = {
-    "format": "bestaudio/best",
-    "quiet": True,
-    "noplaylist": True,
-    "default_search": "ytsearch",
-}
+def _extract_with_client(query: str, clients: list[str], cookie_path: str | None) -> tuple[str, str]:
+    ydl_opts = {
+        "format": "bestaudio[ext=m4a]/bestaudio/best",
+        "quiet": True,
+        "no_warnings": True,
+        "noplaylist": True,
+        "default_search": "ytsearch",
+        "extractor_args": {
+            "youtube": {
+                "player_client": clients,
+            }
+        },
+    }
+    if cookie_path:
+        ydl_opts["cookiefile"] = cookie_path
 
-def get_stream_url(query: str) -> tuple[str, str]:
-    with yt_dlp.YoutubeDL(YDL_OPTS) as ydl:
+    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         info = ydl.extract_info(query, download=False)
         if "entries" in info and info["entries"]:
             info = info["entries"][0]
         title = info.get("title", "Unknown Track")
-        url = info.get("url")
+        url = info.get("url") or ""
         return title, url
+
+def get_stream_url(query: str) -> tuple[str, str]:
+    cookie_path = prepare_cookie_file()
+    attempts = [
+        ["ios", "mweb"],
+        ["tv_embedded", "web_embedded"],
+        ["android"],
+    ]
+    last_err = None
+    for clients in attempts:
+        try:
+            title, url = _extract_with_client(query, clients, cookie_path)
+            if url:
+                return title, url
+        except Exception as e:
+            last_err = e
+            continue
+    if last_err:
+        raise last_err
+    return "Unknown Track", ""
 
 async def send_msg(session: ClientSession, base_url: str, chat_id: int, text: str, reply_to: int | None = None):
     payload = {"chat_id": chat_id, "text": text, "parse_mode": "Markdown"}
