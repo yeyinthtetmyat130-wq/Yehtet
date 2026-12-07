@@ -1,35 +1,36 @@
 import asyncio
 import os
-from aiohttp import web
-
-try:
-    asyncio.get_running_loop()
-except RuntimeError:
-    asyncio.set_event_loop(asyncio.new_event_loop())
-
+from aiohttp import web, ClientSession
 import config
-from pyrogram import Client, filters, idle
-from pyrogram.handlers import MessageHandler
 
-os.makedirs("/tmp/bot_session", exist_ok=True)
-
-app = Client(
-    name="/tmp/bot_session/vc_bot",
-    api_id=config.API_ID,
-    api_hash=config.API_HASH,
-    bot_token=config.BOT_TOKEN,
-    workers=2,
-)
-
-async def on_any_message(_, message):
-    print(
-        f"GOT MSG: chat={message.chat.id} from={message.from_user.id if message.from_user else None} text={message.text!r}",
-        flush=True,
-    )
-    if message.text and message.text.startswith("/start"):
-        await message.reply_text("Test reply OK! Bot is receiving updates.")
-
-app.add_handler(MessageHandler(on_any_message, filters.incoming))
+async def poll_telegram():
+    base_url = f"https://api.telegram.org/bot{config.BOT_TOKEN}"
+    offset = 0
+    async with ClientSession() as session:
+        async with session.get(f"{base_url}/deleteWebhook?drop_pending_updates=false") as r:
+            print("deleteWebhook:", await r.text(), flush=True)
+        async with session.get(f"{base_url}/getMe") as r:
+            print("getMe:", await r.text(), flush=True)
+        while True:
+            try:
+                async with session.get(f"{base_url}/getUpdates?offset={offset}&timeout=25", timeout=35) as r:
+                    data = await r.json()
+                    for upd in data.get("result", []):
+                        offset = upd["update_id"] + 1
+                        print("RAW UPDATE:", upd, flush=True)
+                        msg = upd.get("message") or upd.get("edited_message")
+                        if msg:
+                            chat_id = msg["chat"]["id"]
+                            text = msg.get("text", "")
+                            if text.startswith("/start"):
+                                async with session.post(
+                                    f"{base_url}/sendMessage",
+                                    json={"chat_id": chat_id, "text": "👋 မင်္ဂလာပါ! Bot API နဲ့ အလုပ်လုပ်နေပါပြီ။"},
+                                ) as sr:
+                                    print("sendMessage:", await sr.text(), flush=True)
+            except Exception as e:
+                print("Poll error:", repr(e), flush=True)
+                await asyncio.sleep(3)
 
 async def start_web_server():
     web_app = web.Application()
@@ -43,13 +44,7 @@ async def start_web_server():
 
 async def main():
     await start_web_server()
-    print("Starting test bot...", flush=True)
-    await app.start()
-    me = await app.get_me()
-    print(f"Connected as @{me.username} ({me.id})", flush=True)
-    print("Test Bot is listening...", flush=True)
-    await idle()
-    await app.stop()
+    await poll_telegram()
 
 if __name__ == "__main__":
     asyncio.run(main())
