@@ -116,12 +116,13 @@ async def _fetch_from_stream_api(query: str) -> tuple[str, str, str]:
 
     req_url = f"{api_url}/v1/video/{vid}"
     headers = {"x-secret": api_key} if api_key else {}
+    print(f"Requesting stream API: {req_url}", flush=True)
 
     async with ClientSession() as session:
         async with session.get(req_url, headers=headers, timeout=45) as resp:
             if resp.status != 200:
                 body = await resp.text()
-                raise RuntimeError(f"API HTTP {resp.status}: {body[:120]}")
+                raise RuntimeError(f"API HTTP {resp.status} ({req_url}): {body[:120]}")
             data = await resp.json()
 
     stream_url = (
