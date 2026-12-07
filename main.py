@@ -1,7 +1,116 @@
 import asyncio
 import os
 from aiohttp import web, ClientSession
+
+try:
+    asyncio.get_running_loop()
+except RuntimeError:
+    asyncio.set_event_loop(asyncio.new_event_loop())
+
 import config
+from pyrogram import Client
+from pytgcalls import PyTgCalls
+from pytgcalls.types import MediaStream
+import yt_dlp
+
+assistant = Client(
+    name="vc_assistant",
+    api_id=config.API_ID,
+    api_hash=config.API_HASH,
+    session_string=config.STRING_SESSION,
+    in_memory=True,
+)
+
+call_py = PyTgCalls(assistant)
+
+YDL_OPTS = {
+    "format": "bestaudio/best",
+    "quiet": True,
+    "noplaylist": True,
+    "default_search": "ytsearch",
+}
+
+def get_stream_url(query: str) -> tuple[str, str]:
+    with yt_dlp.YoutubeDL(YDL_OPTS) as ydl:
+        info = ydl.extract_info(query, download=False)
+        if "entries" in info and info["entries"]:
+            info = info["entries"][0]
+        title = info.get("title", "Unknown Track")
+        url = info.get("url")
+        return title, url
+
+async def send_msg(session: ClientSession, base_url: str, chat_id: int, text: str, reply_to: int | None = None):
+    payload = {"chat_id": chat_id, "text": text, "parse_mode": "Markdown"}
+    if reply_to:
+        payload["reply_to_message_id"] = reply_to
+    async with session.post(f"{base_url}/sendMessage", json=payload) as r:
+        return await r.json()
+
+async def edit_msg(session: ClientSession, base_url: str, chat_id: int, message_id: int, text: str):
+    payload = {"chat_id": chat_id, "message_id": message_id, "text": text, "parse_mode": "Markdown"}
+    async with session.post(f"{base_url}/editMessageText", json=payload) as r:
+        return await r.json()
+
+async def handle_message(session: ClientSession, base_url: str, msg: dict):
+    chat = msg.get("chat", {})
+    chat_id = chat.get("id")
+    chat_type = chat.get("type", "")
+    msg_id = msg.get("message_id")
+    text = (msg.get("text") or "").strip()
+
+    if not chat_id or not text:
+        return
+
+    cmd_part = text.split()[0].lower()
+    cmd = cmd_part.split("@")[0]
+
+    if cmd == "/start":
+        await send_msg(
+            session,
+            base_url,
+            chat_id,
+            "👋 မင်္ဂလာပါ! VC Music Bot အလုပ်လုပ်နေပါပြီ။\n"
+            "Group ထဲမှာ VC စတင်ပြီး `/play <သီချင်းနာမည်>` ရိုက်ထည့်နိုင်ပါတယ်။\n"
+            "ရပ်ချင်ရင် `/stop` လို့ ရိုက်ပါ။",
+            reply_to=msg_id,
+        )
+        return
+
+    if cmd == "/play":
+        if chat_type not in ("group", "supergroup"):
+            await send_msg(session, base_url, chat_id, "⚠️ `/play` command ကို Group ထဲမှာသာ သုံးပါ။", reply_to=msg_id)
+            return
+        parts = text.split(maxsplit=1)
+        if len(parts) < 2 or not parts[1].strip():
+            await send_msg(session, base_url, chat_id, "သီချင်းနာမည် ထည့်ရေးပါ — ဥပမာ `/play shape of you`", reply_to=msg_id)
+            return
+        query = parts[1].strip()
+        sent = await send_msg(session, base_url, chat_id, "🔎 သီချင်းရှာနေပါတယ်...", reply_to=msg_id)
+        sent_id = (sent.get("result") or {}).get("message_id")
+        try:
+            loop = asyncio.get_running_loop()
+            title, stream_url = await loop.run_in_executor(None, get_stream_url, query)
+            if not stream_url:
+                if sent_id:
+                    await edit_msg(session, base_url, chat_id, sent_id, "❌ Stream link မရရှိပါ။")
+                return
+            await call_py.play(chat_id, MediaStream(stream_url))
+            if sent_id:
+                await edit_msg(session, base_url, chat_id, sent_id, f"🎶 VC ထဲ ဖွင့်နေပါပြီ — **{title}**")
+        except Exception as e:
+            print(f"Play error: {e}", flush=True)
+            if sent_id:
+                await edit_msg(session, base_url, chat_id, sent_id, f"❌ ဖွင့်မရပါ: `{e}`")
+        return
+
+    if cmd == "/stop":
+        if chat_type not in ("group", "supergroup"):
+            return
+        try:
+            await call_py.leave_call(chat_id)
+            await send_msg(session, base_url, chat_id, "⏹ VC ထဲက ထွက်လိုက်ပါပြီ။", reply_to=msg_id)
+        except Exception as e:
+            await send_msg(session, base_url, chat_id, f"❌ ရပ်မရပါ: `{e}`", reply_to=msg_id)
 
 async def poll_telegram():
     base_url = f"https://api.telegram.org/bot{config.BOT_TOKEN}"
@@ -17,17 +126,9 @@ async def poll_telegram():
                     data = await r.json()
                     for upd in data.get("result", []):
                         offset = upd["update_id"] + 1
-                        print("RAW UPDATE:", upd, flush=True)
                         msg = upd.get("message") or upd.get("edited_message")
                         if msg:
-                            chat_id = msg["chat"]["id"]
-                            text = msg.get("text", "")
-                            if text.startswith("/start"):
-                                async with session.post(
-                                    f"{base_url}/sendMessage",
-                                    json={"chat_id": chat_id, "text": "👋 မင်္ဂလာပါ! Bot API နဲ့ အလုပ်လုပ်နေပါပြီ။"},
-                                ) as sr:
-                                    print("sendMessage:", await sr.text(), flush=True)
+                            asyncio.create_task(handle_message(session, base_url, msg))
             except Exception as e:
                 print("Poll error:", repr(e), flush=True)
                 await asyncio.sleep(3)
@@ -44,6 +145,12 @@ async def start_web_server():
 
 async def main():
     await start_web_server()
+    print("Starting assistant client...", flush=True)
+    await assistant.start()
+    print("Assistant client started!", flush=True)
+    print("Starting PyTgCalls...", flush=True)
+    await call_py.start()
+    print("VC Music Bot is running...", flush=True)
     await poll_telegram()
 
 if __name__ == "__main__":
