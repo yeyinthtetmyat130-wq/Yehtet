@@ -50,9 +50,8 @@ def get_stream_url(query: str) -> tuple[str, str]:
 @app.on_message(filters.command("start"))
 async def start_cmd(_, message):
     await message.reply_text(
-        "👋 မင်္ဂလာပါ! ကျွန်တော်က VC Music Bot ပါ။\n"
-        "Group ထဲမှာ VC စတင်ပြီး `/play <သီချင်းနာမည်>` လို့ ရိုက်ထည့်ပြီး သီချင်းဖွင့်နိုင်ပါတယ်။\n"
-        "ရပ်ချင်ရင် `/stop` လို့ ရိုက်ပါ။"
+        "👋 မင်္ဂလာပါ! VC Music Bot အလုပ်လုပ်နေပါပြီ။\n"
+        "Group ထဲမှာ VC စတင်ပြီး `/play <သီချင်းနာမည်>` လို့ ရိုက်ထည့်ပြီး သီချင်းဖွင့်နိုင်ပါတယ်။"
     )
 
 @app.on_message(filters.command("play") & filters.group)
@@ -89,13 +88,19 @@ async def start_web_server():
     port = int(os.environ.get("PORT", 10000))
     site = web.TCPSite(runner, "0.0.0.0", port)
     await site.start()
+    print(f"Web server started on port {port}", flush=True)
 
 async def main():
     await start_web_server()
+    print("Starting bot client...", flush=True)
     await app.start()
+    print("Bot client started!", flush=True)
+    print("Starting assistant client...", flush=True)
     await assistant.start()
+    print("Assistant client started!", flush=True)
+    print("Starting PyTgCalls...", flush=True)
     await call_py.start()
-    print("VC Music Bot is running...")
+    print("VC Music Bot is running...", flush=True)
     await asyncio.Event().wait()
 
 if __name__ == "__main__":
