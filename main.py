@@ -1,4 +1,6 @@
 import asyncio
+import os
+from aiohttp import web
 
 try:
     asyncio.get_running_loop()
@@ -71,7 +73,17 @@ async def stop_cmd(_, message):
     except Exception as e:
         await message.reply_text(f"❌ ရပ်မရပါ: `{e}`")
 
+async def start_web_server():
+    web_app = web.Application()
+    web_app.router.add_get("/", lambda request: web.Response(text="Bot is alive!"))
+    runner = web.AppRunner(web_app)
+    await runner.setup()
+    port = int(os.environ.get("PORT", 10000))
+    site = web.TCPSite(runner, "0.0.0.0", port)
+    await site.start()
+
 async def main():
+    await start_web_server()
     await app.start()
     await assistant.start()
     await call_py.start()
