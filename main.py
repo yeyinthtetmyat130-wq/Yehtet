@@ -33,24 +33,20 @@ assistant = Client(
 
 call_py = PyTgCalls(assistant)
 
-def _extract_with_client(query: str, clients: list[str], cookie_path: str | None) -> tuple[str, str]:
+def _extract(target: str, cookie_path: str | None, clients: list[str] | None = None) -> tuple[str, str]:
     ydl_opts = {
-        "format": "bestaudio[ext=m4a]/bestaudio/best",
+        "format": "bestaudio/best",
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,
-        "default_search": "ytsearch",
-        "extractor_args": {
-            "youtube": {
-                "player_client": clients,
-            }
-        },
     }
-    if cookie_path:
+    if clients:
+        ydl_opts["extractor_args"] = {"youtube": {"player_client": clients}}
+    if cookie_path and target.startswith(("ytsearch:", "http")):
         ydl_opts["cookiefile"] = cookie_path
 
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        info = ydl.extract_info(query, download=False)
+        info = ydl.extract_info(target, download=False)
         if "entries" in info and info["entries"]:
             info = info["entries"][0]
         title = info.get("title", "Unknown Track")
@@ -59,23 +55,26 @@ def _extract_with_client(query: str, clients: list[str], cookie_path: str | None
 
 def get_stream_url(query: str) -> tuple[str, str]:
     cookie_path = prepare_cookie_file()
-    attempts = [
-        ["ios", "mweb"],
-        ["tv_embedded", "web_embedded"],
-        ["android"],
-    ]
-    last_err = None
-    for clients in attempts:
+    yt_target = query if query.startswith(("http://", "https://")) else f"ytsearch1:{query}"
+
+    if cookie_path:
+        for clients in [["web", "mweb"], ["android", "ios"]]:
+            try:
+                title, url = _extract(yt_target, cookie_path, clients=clients)
+                if url:
+                    return title, url
+            except Exception:
+                continue
+
+    if not query.startswith(("http://", "https://")):
         try:
-            title, url = _extract_with_client(query, clients, cookie_path)
+            title, url = _extract(f"scsearch1:{query}", None, clients=None)
             if url:
-                return title, url
-        except Exception as e:
-            last_err = e
-            continue
-    if last_err:
-        raise last_err
-    return "Unknown Track", ""
+                return f"{title} (SoundCloud)", url
+        except Exception:
+            pass
+
+    return _extract(yt_target, cookie_path, clients=["mweb", "web_embedded"])
 
 async def send_msg(session: ClientSession, base_url: str, chat_id: int, text: str, reply_to: int | None = None):
     payload = {"chat_id": chat_id, "text": text, "parse_mode": "Markdown"}
