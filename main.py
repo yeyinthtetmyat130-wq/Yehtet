@@ -29,7 +29,7 @@ def _extract(target: str, cookie_path: str | None, clients: list[str] | None = N
     }
     if clients:
         ydl_opts["extractor_args"] = {"youtube": {"player_client": clients}}
-    if cookie_path and target.startswith(("ytsearch:", "http")):
+    if cookie_path and target.startswith(("ytsearch", "http")):
         ydl_opts["cookiefile"] = cookie_path
 
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
@@ -43,21 +43,24 @@ def _extract(target: str, cookie_path: str | None, clients: list[str] | None = N
 def get_stream_url(query: str) -> tuple[str, str]:
     cookie_path = prepare_cookie_file()
     yt_target = query if query.startswith(("http://", "https://")) else f"ytsearch1:{query}"
+    yt_error = ""
 
     if cookie_path:
-        for clients in [["web", "mweb"], ["android", "ios"]]:
+        for clients in [["web", "mweb"], ["mweb"], ["web"], ["android"]]:
             try:
                 title, url = _extract(yt_target, cookie_path, clients=clients)
                 if url:
                     return title, url
-            except Exception:
+            except Exception as e:
+                yt_error = str(e).splitlines()[-1] if str(e) else repr(e)
                 continue
 
     if not query.startswith(("http://", "https://")):
         try:
             title, url = _extract(f"scsearch1:{query}", None, clients=None)
             if url:
-                return f"{title} [SoundCloud]", url
+                note = f" [SoundCloud | YT: {yt_error[:80]}]" if yt_error else " [SoundCloud]"
+                return f"{title}{note}", url
         except Exception:
             pass
 
