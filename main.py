@@ -92,6 +92,8 @@ def _extract_yt_direct(target: str, cookie_path: str | None) -> tuple[str, str, 
         thumb = info.get("thumbnail") or ""
         if not url and "requested_formats" in info and info["requested_formats"]:
             url = info["requested_formats"][0].get("url") or ""
+        if not url:
+            raise RuntimeError("Direct yt-dlp stream URL မရရှိပါ")
         return title, url, thumb
 
 
@@ -99,7 +101,7 @@ async def _fetch_from_stream_api(query: str) -> tuple[str, str, str]:
     api_url = os.environ.get("YT_API_URL", "").strip().rstrip("/")
     api_key = os.environ.get("YT_API_KEY", "").strip()
     if not api_url:
-        raise RuntimeError("YT_API_URL environment variable မထည့်ရသေးပါ")
+        raise RuntimeError("YT_API_URL မရှိပါ")
 
     cookie_path = prepare_cookie_file()
     loop = asyncio.get_running_loop()
@@ -116,13 +118,12 @@ async def _fetch_from_stream_api(query: str) -> tuple[str, str, str]:
 
     req_url = f"{api_url}/v1/video/{vid}"
     headers = {"x-secret": api_key} if api_key else {}
-    print(f"Requesting stream API: {req_url}", flush=True)
 
     async with ClientSession() as session:
         async with session.get(req_url, headers=headers, timeout=45) as resp:
             if resp.status != 200:
                 body = await resp.text()
-                raise RuntimeError(f"API HTTP {resp.status} ({req_url}): {body[:120]}")
+                raise RuntimeError(f"API HTTP {resp.status}: {body[:100]}")
             data = await resp.json()
 
     stream_url = (
@@ -150,18 +151,28 @@ async def _fetch_from_stream_api(query: str) -> tuple[str, str, str]:
         or f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"
     )
     if not stream_url:
-        raise RuntimeError("API response ထဲမှာ audio_url / stream URL မပါဝင်ပါ")
+        raise RuntimeError("API response ထဲမှာ audio_url မပါပါ")
     return title, stream_url, thumb
 
 
 async def get_stream_info(query: str) -> tuple[str, str, str]:
+    api_err = None
     if os.environ.get("YT_API_URL", "").strip():
-        return await _fetch_from_stream_api(query)
+        try:
+            return await _fetch_from_stream_api(query)
+        except Exception as e:
+            api_err = e
+            print(f"API fallback triggered: {e}", flush=True)
 
     cookie_path = prepare_cookie_file()
     yt_target = query if query.startswith(("http://", "https://")) else f"ytsearch1:{query}"
     loop = asyncio.get_running_loop()
-    return await loop.run_in_executor(None, _extract_yt_direct, yt_target, cookie_path)
+    try:
+        return await loop.run_in_executor(None, _extract_yt_direct, yt_target, cookie_path)
+    except Exception as direct_err:
+        if api_err:
+            raise RuntimeError(f"API ({api_err}) & Direct ({direct_err})") from direct_err
+        raise
 
 
 async def send_msg(session: ClientSession, base_url: str, chat_id: int, text: str, reply_to: int | None = None):
