@@ -49,6 +49,7 @@ def get_stream_url(query: str) -> tuple[str, str]:
 
 @app.on_message(filters.command("start"))
 async def start_cmd(_, message):
+    print(f"Received /start from {message.from_user.id if message.from_user else 'unknown'}", flush=True)
     await message.reply_text(
         "👋 မင်္ဂလာပါ! VC Music Bot အလုပ်လုပ်နေပါပြီ။\n"
         "Group ထဲမှာ VC စတင်ပြီး `/play <သီချင်းနာမည်>` လို့ ရိုက်ထည့်ပြီး သီချင်းဖွင့်နိုင်ပါတယ်။"
@@ -56,6 +57,7 @@ async def start_cmd(_, message):
 
 @app.on_message(filters.command("play") & filters.group)
 async def play_cmd(_, message):
+    print(f"Received /play in {message.chat.id}: {message.text}", flush=True)
     if len(message.command) < 2:
         await message.reply_text("သီချင်းနာမည် ထည့်ရေးပါ — ဥပမာ `/play shape of you`")
         return
@@ -70,6 +72,7 @@ async def play_cmd(_, message):
         await call_py.play(message.chat.id, MediaStream(stream_url))
         await status_msg.edit_text(f"🎶 VC ထဲ ဖွင့်နေပါပြီ — **{title}**")
     except Exception as e:
+        print(f"Play error: {e}", flush=True)
         await status_msg.edit_text(f"❌ ဖွင့်မရပါ: `{e}`")
 
 @app.on_message(filters.command("stop") & filters.group)
