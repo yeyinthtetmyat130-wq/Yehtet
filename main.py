@@ -20,14 +20,16 @@ def prepare_cookie_file() -> str | None:
         f.write(raw_cookies + "\n")
     return COOKIE_FILE
 
-def _extract(target: str, cookie_path: str | None) -> tuple[str, str]:
+def _extract_yt(target: str, cookie_path: str | None, player_client: str | None = None) -> tuple[str, str]:
     ydl_opts = {
         "format": "bestaudio/best",
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,
     }
-    if cookie_path and target.startswith(("ytsearch", "http")):
+    if player_client:
+        ydl_opts["extractor_args"] = {"youtube": {"player_client": [player_client]}}
+    if cookie_path:
         ydl_opts["cookiefile"] = cookie_path
 
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
@@ -41,25 +43,20 @@ def _extract(target: str, cookie_path: str | None) -> tuple[str, str]:
 def get_stream_url(query: str) -> tuple[str, str]:
     cookie_path = prepare_cookie_file()
     yt_target = query if query.startswith(("http://", "https://")) else f"ytsearch1:{query}"
-    yt_error = ""
+    last_error = ""
 
-    try:
-        title, url = _extract(yt_target, cookie_path)
-        if url:
-            return title, url
-    except Exception as e:
-        yt_error = str(e).splitlines()[-1] if str(e) else repr(e)
-
-    if not query.startswith(("http://", "https://")):
+    for client_name in [None, "mweb", "ios", "web_creator"]:
         try:
-            title, url = _extract(f"scsearch1:{query}", None)
+            title, url = _extract_yt(yt_target, cookie_path, player_client=client_name)
             if url:
-                note = f" [SoundCloud | YT: {yt_error[:70]}]" if yt_error else " [SoundCloud]"
-                return f"{title}{note}", url
-        except Exception:
-            pass
+                return title, url
+        except Exception as e:
+            msg = str(e).splitlines()[-1] if str(e) else repr(e)
+            if "new_player_ytcfg" not in msg:
+                last_error = msg
+            continue
 
-    raise RuntimeError(yt_error or "Failed to extract stream")
+    raise RuntimeError(last_error or "YouTube မှ stream ရယူ၍ မရပါ")
 
 async def send_msg(session: ClientSession, base_url: str, chat_id: int, text: str, reply_to: int | None = None):
     payload = {"chat_id": chat_id, "text": text}
@@ -108,14 +105,14 @@ async def handle_message(session: ClientSession, base_url: str, msg: dict):
             await send_msg(session, base_url, chat_id, "သီချင်းနာမည် ထည့်ရေးပါ — ဥပမာ /play shape of you", reply_to=msg_id)
             return
         query = parts[1].strip()
-        sent = await send_msg(session, base_url, chat_id, "🔎 သီချင်းရှာနေပါတယ်...", reply_to=msg_id)
+        sent = await send_msg(session, base_url, chat_id, "🔎 YouTube မှာ သီချင်းရှာနေပါတယ်...", reply_to=msg_id)
         sent_id = (sent.get("result") or {}).get("message_id")
         try:
             loop = asyncio.get_running_loop()
             title, stream_url = await loop.run_in_executor(None, get_stream_url, query)
             if not stream_url:
                 if sent_id:
-                    await edit_msg(session, base_url, chat_id, sent_id, "❌ Stream link မရရှိပါ။")
+                    await edit_msg(session, base_url, chat_id, sent_id, "❌ YouTube stream link မရရှိပါ။")
                 return
             if call_py is None:
                 raise RuntimeError("PyTgCalls is not initialized")
@@ -125,7 +122,7 @@ async def handle_message(session: ClientSession, base_url: str, msg: dict):
         except Exception as e:
             print(f"Play error: {e}", flush=True)
             if sent_id:
-                await edit_msg(session, base_url, chat_id, sent_id, f"❌ ဖွင့်မရပါ: {e}")
+                await edit_msg(session, base_url, chat_id, sent_id, f"❌ YouTube ဖွင့်မရပါ: {e}")
         return
 
     if cmd == "/stop":
