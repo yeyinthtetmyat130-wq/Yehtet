@@ -3,3 +3,4 @@ tgcrypto
 py-tgcalls
 ntgcalls
 yt-dlp
+yt-dlp[default]
