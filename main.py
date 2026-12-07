@@ -20,9 +20,9 @@ def prepare_cookie_file() -> str | None:
         f.write(raw_cookies + "\n")
     return COOKIE_FILE
 
-def _extract_yt(target: str, cookie_path: str | None, player_client: str | None = None) -> tuple[str, str]:
+def _extract_yt(target: str, cookie_path: str | None, fmt: str = "best", player_client: str | None = None) -> tuple[str, str]:
     ydl_opts = {
-        "format": "bestaudio/best",
+        "format": fmt,
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,
@@ -38,6 +38,8 @@ def _extract_yt(target: str, cookie_path: str | None, player_client: str | None 
             info = info["entries"][0]
         title = info.get("title", "Unknown Track")
         url = info.get("url") or ""
+        if not url and "requested_formats" in info and info["requested_formats"]:
+            url = info["requested_formats"][0].get("url") or ""
         return title, url
 
 def get_stream_url(query: str) -> tuple[str, str]:
@@ -45,9 +47,18 @@ def get_stream_url(query: str) -> tuple[str, str]:
     yt_target = query if query.startswith(("http://", "https://")) else f"ytsearch1:{query}"
     last_error = ""
 
-    for client_name in [None, "mweb", "ios", "web_creator"]:
+    attempts = [
+        ("bestaudio/best", None),
+        ("best", None),
+        ("bestaudio/best", "mweb"),
+        ("best", "mweb"),
+        ("bestaudio/best", "ios"),
+        ("best", "ios"),
+    ]
+
+    for fmt, client_name in attempts:
         try:
-            title, url = _extract_yt(yt_target, cookie_path, player_client=client_name)
+            title, url = _extract_yt(yt_target, cookie_path, fmt=fmt, player_client=client_name)
             if url:
                 return title, url
         except Exception as e:
