@@ -8,7 +8,7 @@ except RuntimeError:
     asyncio.set_event_loop(asyncio.new_event_loop())
 
 import config
-from pyrogram import Client, filters
+from pyrogram import Client, filters, idle
 from pytgcalls import PyTgCalls
 from pytgcalls.types import MediaStream
 import yt_dlp
@@ -97,14 +97,17 @@ async def main():
     await start_web_server()
     print("Starting bot client...", flush=True)
     await app.start()
-    print("Bot client started!", flush=True)
+    me = await app.get_me()
+    print(f"Bot client started as @{me.username} ({me.id})!", flush=True)
     print("Starting assistant client...", flush=True)
     await assistant.start()
     print("Assistant client started!", flush=True)
     print("Starting PyTgCalls...", flush=True)
     await call_py.start()
     print("VC Music Bot is running...", flush=True)
-    await asyncio.Event().wait()
+    await idle()
+    await app.stop()
+    await assistant.stop()
 
 if __name__ == "__main__":
     asyncio.run(main())
