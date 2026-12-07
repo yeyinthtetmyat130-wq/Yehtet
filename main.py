@@ -1,5 +1,6 @@
 import asyncio
 import os
+from urllib.parse import quote
 from aiohttp import web, ClientSession
 import config
 from pyrogram import Client
@@ -12,6 +13,7 @@ COOKIE_FILE = "/tmp/yt_cookies.txt"
 assistant: Client | None = None
 call_py: PyTgCalls | None = None
 
+
 def prepare_cookie_file() -> str | None:
     raw_cookies = os.environ.get("YT_COOKIES", "").strip()
     if not raw_cookies:
@@ -20,15 +22,14 @@ def prepare_cookie_file() -> str | None:
         f.write(raw_cookies + "\n")
     return COOKIE_FILE
 
-def _extract_yt(target: str, cookie_path: str | None, fmt: str = "best", player_client: str | None = None) -> tuple[str, str]:
+
+def _extract_yt_direct(target: str, cookie_path: str | None) -> tuple[str, str, str]:
     ydl_opts = {
-        "format": fmt,
+        "format": "bestaudio/best",
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,
     }
-    if player_client:
-        ydl_opts["extractor_args"] = {"youtube": {"player_client": [player_client]}}
     if cookie_path:
         ydl_opts["cookiefile"] = cookie_path
 
@@ -36,38 +37,73 @@ def _extract_yt(target: str, cookie_path: str | None, fmt: str = "best", player_
         info = ydl.extract_info(target, download=False)
         if "entries" in info and info["entries"]:
             info = info["entries"][0]
-        title = info.get("title", "Unknown Track")
+        title = info.get("title") or "Unknown Track"
         url = info.get("url") or ""
+        thumb = info.get("thumbnail") or ""
         if not url and "requested_formats" in info and info["requested_formats"]:
             url = info["requested_formats"][0].get("url") or ""
-        return title, url
+        return title, url, thumb
 
-def get_stream_url(query: str) -> tuple[str, str]:
+
+async def _fetch_from_stream_api(query: str) -> tuple[str, str, str]:
+    api_url = os.environ.get("YT_API_URL", "").strip()
+    api_key = os.environ.get("YT_API_KEY", "").strip()
+    if not api_url:
+        raise RuntimeError("YT_API_URL environment variable မထည့်ရသေးပါ")
+
+    sep = "&" if "?" in api_url else "?"
+    req_url = f"{api_url}{sep}q={quote(query)}"
+    if api_key:
+        req_url += f"&key={quote(api_key)}"
+
+    headers = {"x-api-key": api_key} if api_key else {}
+    async with ClientSession() as session:
+        async with session.get(req_url, headers=headers, timeout=30) as resp:
+            if resp.status != 200:
+                body = await resp.text()
+                raise RuntimeError(f"API HTTP {resp.status}: {body[:120]}")
+            data = await resp.json()
+
+    # Common API response field names
+    stream_url = (
+        data.get("stream_url")
+        or data.get("url")
+        or data.get("audio_url")
+        or (data.get("result") or {}).get("stream_url")
+        or (data.get("result") or {}).get("url")
+        or (data.get("data") or {}).get("stream_url")
+        or (data.get("data") or {}).get("url")
+        or ""
+    )
+    title = (
+        data.get("title")
+        or (data.get("result") or {}).get("title")
+        or (data.get("data") or {}).get("title")
+        or query
+    )
+    thumb = (
+        data.get("thumbnail")
+        or data.get("thumb")
+        or (data.get("result") or {}).get("thumbnail")
+        or (data.get("data") or {}).get("thumbnail")
+        or ""
+    )
+    if not stream_url:
+        raise RuntimeError("API response ထဲမှာ stream URL မပါဝင်ပါ")
+    return title, stream_url, thumb
+
+
+async def get_stream_info(query: str) -> tuple[str, str, str]:
+    # 1) Try external YouTube Stream API first if configured
+    if os.environ.get("YT_API_URL", "").strip():
+        return await _fetch_from_stream_api(query)
+
+    # 2) Fallback to direct yt-dlp if no external API is set
     cookie_path = prepare_cookie_file()
     yt_target = query if query.startswith(("http://", "https://")) else f"ytsearch1:{query}"
-    last_error = ""
+    loop = asyncio.get_running_loop()
+    return await loop.run_in_executor(None, _extract_yt_direct, yt_target, cookie_path)
 
-    attempts = [
-        ("bestaudio/best", None),
-        ("best", None),
-        ("bestaudio/best", "mweb"),
-        ("best", "mweb"),
-        ("bestaudio/best", "ios"),
-        ("best", "ios"),
-    ]
-
-    for fmt, client_name in attempts:
-        try:
-            title, url = _extract_yt(yt_target, cookie_path, fmt=fmt, player_client=client_name)
-            if url:
-                return title, url
-        except Exception as e:
-            msg = str(e).splitlines()[-1] if str(e) else repr(e)
-            if "new_player_ytcfg" not in msg:
-                last_error = msg
-            continue
-
-    raise RuntimeError(last_error or "YouTube မှ stream ရယူ၍ မရပါ")
 
 async def send_msg(session: ClientSession, base_url: str, chat_id: int, text: str, reply_to: int | None = None):
     payload = {"chat_id": chat_id, "text": text}
@@ -76,10 +112,20 @@ async def send_msg(session: ClientSession, base_url: str, chat_id: int, text: st
     async with session.post(f"{base_url}/sendMessage", json=payload) as r:
         return await r.json()
 
+
+async def send_photo(session: ClientSession, base_url: str, chat_id: int, photo_url: str, caption: str, reply_to: int | None = None):
+    payload = {"chat_id": chat_id, "photo": photo_url, "caption": caption}
+    if reply_to:
+        payload["reply_to_message_id"] = reply_to
+    async with session.post(f"{base_url}/sendPhoto", json=payload) as r:
+        return await r.json()
+
+
 async def edit_msg(session: ClientSession, base_url: str, chat_id: int, message_id: int, text: str):
     payload = {"chat_id": chat_id, "message_id": message_id, "text": text}
     async with session.post(f"{base_url}/editMessageText", json=payload) as r:
         return await r.json()
+
 
 async def handle_message(session: ClientSession, base_url: str, msg: dict):
     global call_py
@@ -119,8 +165,7 @@ async def handle_message(session: ClientSession, base_url: str, msg: dict):
         sent = await send_msg(session, base_url, chat_id, "🔎 YouTube မှာ သီချင်းရှာနေပါတယ်...", reply_to=msg_id)
         sent_id = (sent.get("result") or {}).get("message_id")
         try:
-            loop = asyncio.get_running_loop()
-            title, stream_url = await loop.run_in_executor(None, get_stream_url, query)
+            title, stream_url, thumb = await get_stream_info(query)
             if not stream_url:
                 if sent_id:
                     await edit_msg(session, base_url, chat_id, sent_id, "❌ YouTube stream link မရရှိပါ။")
@@ -128,8 +173,11 @@ async def handle_message(session: ClientSession, base_url: str, msg: dict):
             if call_py is None:
                 raise RuntimeError("PyTgCalls is not initialized")
             await call_py.play(chat_id, MediaStream(stream_url))
+            caption = f"🎶 VC ထဲ ဖွင့်နေပါပြီ — {title}"
+            if thumb:
+                await send_photo(session, base_url, chat_id, thumb, caption, reply_to=msg_id)
             if sent_id:
-                await edit_msg(session, base_url, chat_id, sent_id, f"🎶 VC ထဲ ဖွင့်နေပါပြီ — {title}")
+                await edit_msg(session, base_url, chat_id, sent_id, caption)
         except Exception as e:
             print(f"Play error: {e}", flush=True)
             if sent_id:
@@ -146,6 +194,7 @@ async def handle_message(session: ClientSession, base_url: str, msg: dict):
             await send_msg(session, base_url, chat_id, "⏹ VC ထဲက ထွက်လိုက်ပါပြီ။", reply_to=msg_id)
         except Exception as e:
             await send_msg(session, base_url, chat_id, f"❌ ရပ်မရပါ: {e}", reply_to=msg_id)
+
 
 async def poll_telegram():
     base_url = f"https://api.telegram.org/bot{config.BOT_TOKEN}"
@@ -168,6 +217,7 @@ async def poll_telegram():
                 print("Poll error:", repr(e), flush=True)
                 await asyncio.sleep(3)
 
+
 async def start_web_server():
     web_app = web.Application()
     web_app.router.add_get("/", lambda request: web.Response(text="Bot is alive!"))
@@ -177,6 +227,7 @@ async def start_web_server():
     site = web.TCPSite(runner, "0.0.0.0", port)
     await site.start()
     print(f"Web server started on port {port}", flush=True)
+
 
 async def main():
     global assistant, call_py
@@ -198,6 +249,7 @@ async def main():
     await call_py.start()
     print("VC Music Bot is running...", flush=True)
     await poll_telegram()
+
 
 if __name__ == "__main__":
     asyncio.run(main())
